@@ -292,7 +292,11 @@ void loop1()
             FW_Common::buttons.SendReports();
         }
 
-        if(Serial.available()) OF_Serial::SerialProcessing();
+        // 连发时游戏会瞬间灌入多条串口命令；此处一次循环排空至多 8 条，
+        // 避免命令在 RX 缓冲堆积导致灯组闪光等瞬时事件被延迟/丢弃。
+        // 仍有界（≤8），不会饿死下方按键/扳机轮询。
+        for(uint8_t sp = 0; sp < 8 && Serial.available(); ++sp)
+            OF_Serial::SerialProcessing();
 
         #ifdef MAMEHOOKER
             if(OF_Serial::serialMode) OF_Serial::SerialHandling();                                   // Process the force feedback from the current queue.

@@ -16,6 +16,101 @@
 #include "OpenFIREcommon.h"
 
 #ifdef MAMEHOOKER
+
+// === xShooterGun DIY: LED灯组串口解析辅助 BEGIN ===
+#ifdef XSHOOTERGUN_LED_GROUPS
+static void SerialNomfLedGroup()
+{
+    if(Serial.available()) Serial.read();
+}
+
+static uint16_t SerialReadNum3LedGroup()
+{
+    char serialInputS[4] = {0, 0, 0, 0};
+    if(Serial.peek() >= '0' && Serial.peek() <= '9') {
+        for(uint n = 0; n < 3; ++n) {
+            serialInputS[n] = Serial.read();
+            if(Serial.peek() < '0' || Serial.peek() > '9')
+                break;
+        }
+    }
+    return atoi(serialInputS);
+}
+
+// LM 批量灯组命令：在一条串口行内描述本帧所有灯组事件，固件解析完所有段后只刷新灯带一次。
+// 语法：LM|<段>|<段>...\r ；段类型与单条命令一致（去掉前导 L）：
+//   P<idx>x<pct>x<r>x<g>x<b>   进度  S<idx>x<r>x<g>x<b>   静态
+//   F<idx>x<r>x<g>x<b>x<dur>   闪烁  B<idx>x<v1>x<v2>x<v3>x<v4> 呼吸  O<idx> 关闭
+// 设计目的：连发时把弹药/受伤等事件合并为一帧，避免多条命令在固件 RX 缓冲堆积导致闪光丢失。
+static void SerialProcessingLedBatch()
+{
+    bool any = false;
+    bool stop = false;
+    while(!stop) {
+        int t = Serial.read();
+        if(t < 0 || t == '\r' || t == '\n') break;
+        if(t == '|') continue;
+
+        int idxC = Serial.read();
+        if(idxC < '0' || idxC > '9') break;
+        uint8_t idx = (uint8_t)(idxC - '0');
+
+        switch((char)t) {
+            case 'P': {
+                SerialNomfLedGroup(); uint16_t pct = SerialReadNum3LedGroup();
+                SerialNomfLedGroup(); uint16_t r = SerialReadNum3LedGroup();
+                SerialNomfLedGroup(); uint16_t g = SerialReadNum3LedGroup();
+                SerialNomfLedGroup(); uint16_t b = SerialReadNum3LedGroup();
+                OF_RGB::SetLedGroupProgress(idx, pct, r, g, b, false);
+                any = true;
+                break;
+            }
+            case 'F': {
+                SerialNomfLedGroup(); uint16_t r = SerialReadNum3LedGroup();
+                SerialNomfLedGroup(); uint16_t g = SerialReadNum3LedGroup();
+                SerialNomfLedGroup(); uint16_t b = SerialReadNum3LedGroup();
+                SerialNomfLedGroup(); uint16_t dur = SerialReadNum3LedGroup();
+                // 可选的闪烁次数字段（缺省=1，兼容旧命令）
+                uint16_t times = 1;
+                int pk = Serial.peek();
+                if(pk >= 0 && pk != '|' && pk != '\r' && pk != '\n') {
+                    SerialNomfLedGroup(); times = SerialReadNum3LedGroup();
+                }
+                OF_RGB::SetLedGroupFlash(idx, r, g, b, dur, (uint8_t)times, false);
+                any = true;
+                break;
+            }
+            case 'B': {
+                SerialNomfLedGroup(); uint16_t v1 = SerialReadNum3LedGroup();
+                SerialNomfLedGroup(); uint16_t v2 = SerialReadNum3LedGroup();
+                SerialNomfLedGroup(); uint16_t v3 = SerialReadNum3LedGroup();
+                SerialNomfLedGroup(); uint16_t v4 = SerialReadNum3LedGroup();
+                OF_RGB::SetLedGroupBreathe(idx, v2, v3, v4, v1);   // 与单条命令 case 'L'->'B' 字段映射保持一致
+                any = true;
+                break;
+            }
+            case 'S': {
+                SerialNomfLedGroup(); uint16_t r = SerialReadNum3LedGroup();
+                SerialNomfLedGroup(); uint16_t g = SerialReadNum3LedGroup();
+                SerialNomfLedGroup(); uint16_t b = SerialReadNum3LedGroup();
+                OF_RGB::SetLedGroupStatic(idx, r, g, b, false);
+                any = true;
+                break;
+            }
+            case 'O':
+                OF_RGB::SetLedGroupOff(idx, false);
+                any = true;
+                break;
+            default:
+                stop = true;   // 未知段类型：停止解析以避免字段错位
+                break;
+        }
+    }
+    if(any) OF_RGB::ShowGroups();
+}
+#endif // XSHOOTERGUN_LED_GROUPS
+// === xShooterGun DIY: LED灯组串口解析辅助 END ===
+
 void OF_Serial::SerialProcessing()
 {
     // For more info about Serial commands, see the OpenFIRE repo wiki.
@@ -266,6 +361,78 @@ void OF_Serial::SerialProcessing()
                 break;
           }
           break;
+        // === xShooterGun DIY: LED灯组命令 BEGIN ===
+        #ifdef XSHOOTERGUN_LED_GROUPS
+        case 'G':
+          {
+            char sub = Serial.read();
+            if(sub == 'C')
+                OF_RGB::ClearLedGroups();
+            else if(sub >= '0' && sub <= '9') {
+                uint8_t idx = sub - '0';
+                SerialNomfLedGroup();
+                uint16_t start = SerialReadNum3LedGroup();
+                SerialNomfLedGroup();
+                uint16_t end = SerialReadNum3LedGroup();
+                OF_RGB::DefineLedGroup(idx, start, end);
+            }
+          }
+          break;
+        case 'L':
+          {
+            char ledPeek = Serial.peek();
+            if(ledPeek == 'M') {                // LM：批量灯组命令（本帧所有事件合并，末尾统一刷新一次）
+                Serial.read();                  // 吃掉 'M'
+                SerialProcessingLedBatch();
+            } else if(ledPeek == 'P' || ledPeek == 'F' || ledPeek == 'B') {
+                char effect = Serial.read();
+                char idxChar = Serial.read();
+                if(idxChar >= '0' && idxChar <= '9') {
+                    uint8_t idx = idxChar - '0';
+                    SerialNomfLedGroup();
+                    uint16_t v1 = SerialReadNum3LedGroup();
+                    SerialNomfLedGroup();
+                    uint16_t v2 = SerialReadNum3LedGroup();
+                    SerialNomfLedGroup();
+                    uint16_t v3 = SerialReadNum3LedGroup();
+                    SerialNomfLedGroup();
+                    uint16_t v4 = SerialReadNum3LedGroup();
+                    if(effect == 'P')
+                        OF_RGB::SetLedGroupProgress(idx, v1, v2, v3, v4);
+                    else if(effect == 'F') {
+                        // 可选的闪烁次数字段（缺省=1，兼容旧命令）
+                        uint16_t times = 1;
+                        int pk = Serial.peek();
+                        if(pk >= 0 && pk != '\r' && pk != '\n') {
+                            SerialNomfLedGroup(); times = SerialReadNum3LedGroup();
+                        }
+                        OF_RGB::SetLedGroupFlash(idx, v1, v2, v3, v4, (uint8_t)times);
+                    }
+                    else if(effect == 'B')
+                        OF_RGB::SetLedGroupBreathe(idx, v2, v3, v4, v1);
+                }
+            } else {
+                char idxChar = Serial.read();
+                if(idxChar >= '0' && idxChar <= '9') {
+                    uint8_t idx = idxChar - '0';
+                    SerialNomfLedGroup();
+                    uint16_t r = SerialReadNum3LedGroup();
+                    if(Serial.available() && Serial.peek() != '\r' && Serial.peek() != '\n') {
+                        SerialNomfLedGroup();
+                        uint16_t g = SerialReadNum3LedGroup();
+                        SerialNomfLedGroup();
+                        uint16_t b = SerialReadNum3LedGroup();
+                        OF_RGB::SetLedGroupStatic(idx, r, g, b);
+                    } else if(r == 0)
+                        OF_RGB::SetLedGroupOff(idx);
+                    else
+                        OF_RGB::SetLedGroupStatic(idx, r, 0, 0);
+                }
+            }
+          }
+          break;
+        #endif // XSHOOTERGUN_LED_GROUPS
+        // === xShooterGun DIY: LED灯组命令 END ===
         // End Signal
         // Check to make sure that 'E' is not actually a glitched command bit
         // by ensuring that there's no adjacent bit.
@@ -285,6 +452,11 @@ void OF_Serial::SerialProcessing()
                       if(FW_Common::gunMode == FW_Const::GunMode_Run) FW_Common::OLED.ScreenModeChange(ExtDisplay::Screen_Normal, FW_Common::buttons.analogOutput);
                   #endif // USES_DISPLAY
                   #ifdef LED_ENABLE
+                      // === xShooterGun DIY: LED灯组复位 BEGIN ===
+                      #ifdef XSHOOTERGUN_LED_GROUPS
+                      OF_RGB::ClearLedGroups();
+                      #endif // XSHOOTERGUN_LED_GROUPS
+                      // === xShooterGun DIY: LED灯组复位 END ===
                       // Clear any stale serial LED pulses
                       serialLEDPulseColorMap = 0b00000000;
                       serialLEDPulses = 0;
@@ -920,6 +1092,11 @@ void OF_Serial::SerialHandling()
         // LEDs off
         } else OF_RGB::LedOff(), serialLEDChange = false;     // We've done the change, so set it off to reduce redundant LED updates.
     }
+    // === xShooterGun DIY: LED灯组动画更新 BEGIN ===
+    #ifdef XSHOOTERGUN_LED_GROUPS
+    OF_RGB::UpdateLedGroups();
+    #endif // XSHOOTERGUN_LED_GROUPS
+    // === xShooterGun DIY: LED灯组动画更新 END ===
     #endif // LED_ENABLE
 }
 #endif // MAMEHOOKER
@@ -950,6 +1127,22 @@ void OF_Serial::SerialProcessingDocked()
         for(int prof = 0; prof < PROFILE_COUNT; ++prof)
             SerialBatchSend(&OF_Prefs::profiles[prof], OF_Prefs::OFPresets.profSettingTypes_Strings, sizeof(uint32_t), prof);
         break;
+
+    // === xShooterGun DIY: OLED 运行时状态查询 BEGIN ===
+    // 上位机（xShooterGun）发送 0xD0 查询固件运行时 OLED 是否真正初始化成功，
+    // 回包 [status][serialTerminator]：status=1 成功（display!=nullptr），0 失败/未启用。
+    case 0xD0: // SGetOledStatus
+    {
+        uint8_t oledStatus = 0;
+        #ifdef USES_DISPLAY
+            if(FW_Common::OLED.display != nullptr) oledStatus = 1;
+        #endif // USES_DISPLAY
+        uint8_t reply[2] = { oledStatus, OF_Const::serialTerminator };
+        Serial.write(reply, sizeof(reply));
+        Serial.flush();
+        break;
+    }
+    // === xShooterGun DIY: OLED 运行时状态查询 END ===
 
     //// State changes/direct control methods
     //

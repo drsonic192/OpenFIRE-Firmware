@@ -50,11 +50,20 @@ bool ExtDisplay::Begin()
         } else return false;
     } else return false;
 
-    if(display->begin(SSD1306_SWITCHCAPVCC, OF_Prefs::toggles[OF_Const::i2cOLEDaltAddr] ? 0x3D : 0x3C)) {
-        display->clearDisplay();
-        ScreenModeChange(Screen_None);
-        return true;
-    } else return false;
+    // === xShooterGun DIY: OLED I2C 初始化偶发失败重试 BEGIN ===
+    // 现象：未碰硬件，OLED 有时出现有时不出现。SSD1306 上电时序/I2C 偶发握手失败会让单次 begin() 返回 false。
+    // 这里重试若干次（每次间隔 50ms）以提升初始化成功率；语义与原逻辑一致（任一次成功即返回 true）。
+    const uint8_t i2cAddr = OF_Prefs::toggles[OF_Const::i2cOLEDaltAddr] ? 0x3D : 0x3C;
+    for(uint8_t attempt = 0; attempt < 3; ++attempt) {
+        if(display->begin(SSD1306_SWITCHCAPVCC, i2cAddr)) {
+            display->clearDisplay();
+            ScreenModeChange(Screen_None);
+            return true;
+        }
+        delay(50);
+    }
+    return false;
+    // === xShooterGun DIY: OLED I2C 初始化偶发失败重试 END ===
 }
 
 void ExtDisplay::Stop()

@@ -7,6 +7,7 @@
  */ 
 
 #include <Arduino.h>
+#include <math.h>
 
 #include "OpenFIRElights.h"
 #include "OpenFIREprefs.h"
@@ -207,4 +208,176 @@ void OF_RGB::LedUpdate(const uint8_t &r, const uint8_t &g, const uint8_t &b)
         analogWrite(LEDB, b);
     #endif // NANO_RP2040 */
 }
+
+// === xShooterGun DIY: LED灯组部件 BEGIN ===
+#ifdef XSHOOTERGUN_LED_GROUPS
+
+void OF_RGB::ApplyColorToGroupRange(const uint8_t &index, const uint8_t &r, const uint8_t &g, const uint8_t &b, const uint8_t &fillPercent)
+{
+    if(index >= LED_GROUP_MAX || !ledGroups[index].defined || externPixel == nullptr)
+        return;
+
+    LedGroupDef &group = ledGroups[index];
+    uint16_t count = group.end >= group.start ? (group.end - group.start + 1) : 0;
+    if(!count) return;
+
+    uint16_t lit = (uint16_t)((uint32_t)count * fillPercent / 100);
+    if(fillPercent > 0 && lit == 0) lit = 1;
+    uint32_t color = Adafruit_NeoPixel::Color(r, g, b);
+
+    for(uint16_t i = 0; i < count; ++i) {
+        uint16_t pixel = group.start + i;
+        if(pixel >= OF_Prefs::settings[OF_Const::customLEDcount]) break;
+        if(i < lit) externPixel->setPixelColor(pixel, color);
+        else externPixel->setPixelColor(pixel, 0);
+    }
+}
+
+void OF_RGB::ClearLedGroups()
+{
+    for(uint8_t i = 0; i < LED_GROUP_MAX; ++i)
+        ledGroups[i] = LedGroupDef{};
+    ledGroupsEnabled = false;
+}
+
+void OF_RGB::DefineLedGroup(const uint8_t &index, const uint16_t &start, const uint16_t &end)
+{
+    if(index >= LED_GROUP_MAX) return;
+    ledGroups[index].start = start;
+    ledGroups[index].end = end;
+    ledGroups[index].defined = true;
+    ledGroups[index].effect = LedGroup_None;
+    ledGroups[index].active = false;
+    ledGroupsEnabled = true;
+}
+
+void OF_RGB::SetLedGroupStatic(const uint8_t &index, const uint8_t &r, const uint8_t &g, const uint8_t &b, const bool &show)
+{
+    if(index >= LED_GROUP_MAX || !ledGroups[index].defined) return;
+    ledGroups[index].effect = LedGroup_Static;
+    ledGroups[index].r = r;
+    ledGroups[index].g = g;
+    ledGroups[index].b = b;
+    ledGroups[index].active = true;
+    ApplyColorToGroupRange(index, r, g, b, 100);
+    if(show) ShowGroups();
+}
+
+void OF_RGB::SetLedGroupProgress(const uint8_t &index, const uint8_t &percent, const uint8_t &r, const uint8_t &g, const uint8_t &b, const bool &show)
+{
+    if(index >= LED_GROUP_MAX || !ledGroups[index].defined) return;
+    uint8_t pct = percent > 100 ? 100 : percent;
+    ledGroups[index].effect = LedGroup_Progress;
+    ledGroups[index].r = r;
+    ledGroups[index].g = g;
+    ledGroups[index].b = b;
+    ledGroups[index].param = pct;
+    ledGroups[index].active = true;
+    ApplyColorToGroupRange(index, r, g, b, pct);
+    if(show) ShowGroups();
+}
+
+void OF_RGB::SetLedGroupFlash(const uint8_t &index, const uint8_t &r, const uint8_t &g, const uint8_t &b, const uint16_t &durationMs, const uint8_t &times, const bool &show)
+{
+    if(index >= LED_GROUP_MAX || !ledGroups[index].defined) return;
+    ledGroups[index].effect = LedGroup_Flash;
+    ledGroups[index].r = r;
+    ledGroups[index].g = g;
+    ledGroups[index].b = b;
+    ledGroups[index].param = durationMs ? durationMs : 200;
+    ledGroups[index].effectStartMs = millis();
+    ledGroups[index].active = true;
+    ledGroups[index].flashCount = times ? times : 1;
+    ledGroups[index].flashDone = 0;
+    ledGroups[index].flashOnPhase = true;
+    ApplyColorToGroupRange(index, r, g, b, 100);
+    if(show) ShowGroups();
+}
+
+void OF_RGB::SetLedGroupBreathe(const uint8_t &index, const uint8_t &r, const uint8_t &g, const uint8_t &b, const uint8_t &speed)
+{
+    if(index >= LED_GROUP_MAX || !ledGroups[index].defined) return;
+    ledGroups[index].effect = LedGroup_Breathe;
+    ledGroups[index].r = r;
+    ledGroups[index].g = g;
+    ledGroups[index].b = b;
+    ledGroups[index].param = speed ? speed : 3;
+    ledGroups[index].effectStartMs = millis();
+    ledGroups[index].active = true;
+}
+
+void OF_RGB::SetLedGroupOff(const uint8_t &index, const bool &show)
+{
+    if(index >= LED_GROUP_MAX || !ledGroups[index].defined) return;
+    ledGroups[index].effect = LedGroup_None;
+    ledGroups[index].active = false;
+    ApplyColorToGroupRange(index, 0, 0, 0, 0);
+    if(show) ShowGroups();
+}
+
+// 供 LM 批量命令在写完所有灯组缓冲后统一刷新灯带一次。
+// 所有灯组刷新都收口到此处，便于统一门控（验证开关 XSHOOTERGUN_LED_GROUP_SHOW_OFF）。
+void OF_RGB::ShowGroups()
+{
+    if(externPixel == nullptr) return;
+#ifndef XSHOOTERGUN_LED_GROUP_SHOW_OFF
+    externPixel->show();
+#endif
+}
+
+void OF_RGB::UpdateLedGroups()
+{
+    if(!ledGroupsEnabled || externPixel == nullptr) return;
+
+    bool changed = false;
+    unsigned long now = millis();
+
+    for(uint8_t i = 0; i < LED_GROUP_MAX; ++i) {
+        if(!ledGroups[i].defined || !ledGroups[i].active) continue;
+
+        switch(ledGroups[i].effect) {
+            case LedGroup_Flash:
+                if(now - ledGroups[i].effectStartMs >= ledGroups[i].param) {
+                    ledGroups[i].effectStartMs = now;
+                    if(ledGroups[i].flashOnPhase) {
+                        // 当前为「亮」半周期结束 → 熄灭，并计一次完成
+                        ledGroups[i].flashOnPhase = false;
+                        ApplyColorToGroupRange(i, 0, 0, 0, 0);
+                        changed = true;
+                        ledGroups[i].flashDone++;
+                        if(ledGroups[i].flashDone >= ledGroups[i].flashCount) {
+                            ledGroups[i].active = false;
+                            ledGroups[i].effect = LedGroup_None;
+                        }
+                    } else {
+                        // 「灭」半周期结束 → 再次点亮，进入下一次闪烁
+                        ledGroups[i].flashOnPhase = true;
+                        ApplyColorToGroupRange(i, ledGroups[i].r, ledGroups[i].g, ledGroups[i].b, 100);
+                        changed = true;
+                    }
+                }
+                break;
+            case LedGroup_Breathe:
+            {
+                uint16_t speed = ledGroups[i].param ? ledGroups[i].param : 3;
+                float phase = (now / (float)(110 - speed * 10));
+                float wave = (sin(phase) + 1.0f) * 0.5f;
+                uint8_t br = (uint8_t)(ledGroups[i].r * wave);
+                uint8_t bg = (uint8_t)(ledGroups[i].g * wave);
+                uint8_t bb = (uint8_t)(ledGroups[i].b * wave);
+                ApplyColorToGroupRange(i, br, bg, bb, 100);
+                changed = true;
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    if(changed) ShowGroups();
+}
+
+#endif // XSHOOTERGUN_LED_GROUPS
+// === xShooterGun DIY: LED灯组部件 END ===
+
 #endif // LED_ENABLE

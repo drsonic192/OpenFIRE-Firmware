@@ -90,6 +90,12 @@
 #define CUSTOM_NEOPIXEL
 #ifdef CUSTOM_NEOPIXEL
     #define LED_ENABLE
+    // xShooterGun DIY: 逻辑灯组（按区间染色/进度/闪烁/呼吸），默认启用；注释掉可恢复上游整条 RGB 行为。
+    #define XSHOOTERGUN_LED_GROUPS
+    // xShooterGun DIY【验证开关】排查"连发后期光标偶尔定住"：取消下一行注释并重新烧录后，
+    // 游戏中灯组只更新缓冲、不再刷新灯带(externPixel->show())，用于确认卡顿是否由灯带刷新引起。
+    // 验证完毕请重新注释回去（否则灯带不亮）。
+    //#define XSHOOTERGUN_LED_GROUP_SHOW_OFF
 #endif // CUSTOM_NEOPIXEL
 
   // Leave this uncommented to enable support for SSD1306 monochrome OLED displays as an I2C peripheral.
