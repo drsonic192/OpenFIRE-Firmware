@@ -52,6 +52,13 @@ void OF_RGB::InitExternPixel(const int &pin)
 {
     externPixel = new Adafruit_NeoPixel(OF_Prefs::settings[OF_Const::customLEDcount], pin, NEO_GRB + NEO_KHZ800);
     externPixel->begin();
+    // === xShooterGun DIY: 上电即把整条外接灯带写为关闭 BEGIN ===
+    // 原逻辑仅当存在静态前缀像素(customLEDstatic>0)时才 show()；当 customLEDstatic==0 时
+    // begin() 后从不 show()，WS2812/WS2815 保持上电随机色，直到上位机连接发出首条灯组命令才正常。
+    // 此处无条件清零并刷新一次，确保上电即为确定的「关闭」状态(随后再走下方静态前缀逻辑)。
+    externPixel->clear();
+    externPixel->show();
+    // === xShooterGun DIY: 上电即把整条外接灯带写为关闭 END ===
     if(OF_Prefs::settings[OF_Const::customLEDstatic] > 0 &&
        OF_Prefs::settings[OF_Const::customLEDstatic] <= OF_Prefs::settings[OF_Const::customLEDcount]) {
         for(uint i = 0; i < OF_Prefs::settings[OF_Const::customLEDstatic]; ++i) {

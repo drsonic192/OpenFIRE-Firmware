@@ -23,6 +23,25 @@
  *****************************/
 Adafruit_USBD_HID usbHid;
 
+// === xShooterGun DIY: HID 上报有界超时 BEGIN ===
+// 背景：原各 report() 用 `while(!usbHid.ready()) yield();` 无限忙等。当 USB 主机停止取走
+// 该(单一复合)HID 端点的报告时(退游戏前台切换 / DirectInput 释放 / 枚举时序异常等)，
+// ready() 永不为真，调用 report() 的 core 轮询循环被彻底卡死 → 整枪冻结，需拔线重连恢复。
+// 此处加有界超时：最多等 XSHOOTERGUN_HID_READY_TIMEOUT_MS 毫秒；超时则返回 false，由调用方
+// 放弃本帧报告(保留 newReport=true，下个 tick 重试)，把"硬死锁"降级为"最坏丢一帧"。
+#ifndef XSHOOTERGUN_HID_READY_TIMEOUT_MS
+#define XSHOOTERGUN_HID_READY_TIMEOUT_MS 5
+#endif
+static inline bool OF_WaitHidReady() {
+    uint32_t start = millis();
+    while(!usbHid.ready()) {
+        if(millis() - start >= XSHOOTERGUN_HID_READY_TIMEOUT_MS) return false;
+        yield();
+    }
+    return true;
+}
+// === xShooterGun DIY: HID 上报有界超时 END ===
+
 enum HID_RID_e{
     HID_RID_KEYBOARD = 1,
     HID_RID_MOUSE,
@@ -126,11 +145,11 @@ void AbsMouse5_::report(void)
     if(TinyUSBDevices.onBattery)
       PicoBluetoothHID.send(HID_BT_MOUSE, &mouse, sizeof(mouse));
     else {
-      while(!usbHid.ready()) yield();
+      if(!OF_WaitHidReady()) return;   // === xShooterGun DIY: HID端点超时,放弃本帧防死锁 ===
       usbHid.sendReport(HID_RID_MOUSE, &mouse, sizeof(mouse));
     }
     #else
-    while(!usbHid.ready()) yield();
+    if(!OF_WaitHidReady()) return;   // === xShooterGun DIY: HID端点超时,放弃本帧防死锁 ===
     usbHid.sendReport(HID_RID_MOUSE, &mouse, sizeof(mouse));
     #endif // ARDUINO_RASPBERRY_PI_PICO_W
 #endif // USE_TINYUSB
@@ -176,11 +195,11 @@ void AbsMouse5_::release(uint8_t button)
     if(TinyUSBDevices.onBattery)
       PicoBluetoothHID.send(HID_BT_KEYBOARD, _keyReport, sizeof(_keyReport));
     else {
-      while(!usbHid.ready()) yield();
+      if(!OF_WaitHidReady()) return;   // === xShooterGun DIY: HID端点超时,放弃本帧防死锁 ===
       usbHid.keyboardReport(HID_RID_KEYBOARD, _keyReport.modifiers, _keyReport.keys);
     }
     #else
-    while(!usbHid.ready()) yield();
+    if(!OF_WaitHidReady()) return;   // === xShooterGun DIY: HID端点超时,放弃本帧防死锁 ===
     usbHid.keyboardReport(HID_RID_KEYBOARD, _keyReport.modifiers, _keyReport.keys);
     #endif // ARDUINO_RASPBERRY_PI_PICO_W
     TinyUSBDevices.newReport[TinyUSBDevices_::reportKeyboard] = false;
@@ -482,11 +501,11 @@ void AbsMouse5_::release(uint8_t button)
       // this doesn't work for some reason :(
       //PicoBluetoothHID.send(2, &gamepad16Report, sizeof(gamepad16Report));
     } else {
-      while(!usbHid.ready()) yield();
+      if(!OF_WaitHidReady()) return;   // === xShooterGun DIY: HID端点超时,放弃本帧防死锁 ===
       usbHid.sendReport(HID_RID_GAMEPAD, &gamepad16Report, sizeof(gamepad16Report));
     }
     #else
-    while(!usbHid.ready()) yield();
+    if(!OF_WaitHidReady()) return;   // === xShooterGun DIY: HID端点超时,放弃本帧防死锁 ===
     usbHid.sendReport(HID_RID_GAMEPAD, &gamepad16Report, sizeof(gamepad16Report));
     #endif // ARDUINO_RASPBERRY_PI_PICO_W
     TinyUSBDevices.newReport[TinyUSBDevices_::reportGamepad] = false;

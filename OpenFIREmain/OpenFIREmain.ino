@@ -23,6 +23,9 @@
 #include "OpenFIREFeedback.h"
 #include "OpenFIREprefs.h"
 #include "OpenFIREconstant.h"
+#ifdef XSHOOTERGUN_OLED_CUSTOM
+#include "OpenFIREoledcustom.h"
+#endif
 
 // Sets up the environment
 void setup() {
@@ -289,7 +292,8 @@ void loop1()
                 if(FW_Common::analogIsValid) AnalogStickPoll();
             #endif // USES_ANALOG
             lastUSBpoll = millis();
-            FW_Common::buttons.SendReports();
+            // === xShooterGun DIY: 刷新当帧所有脏报告(true),防持续变化的鼠标报告饿死键盘/手柄(扳机失效) ===
+            FW_Common::buttons.SendReports(true);
         }
 
         // 连发时游戏会瞬间灌入多条串口命令；此处一次循环排空至多 8 条，
@@ -689,6 +693,10 @@ void ExecRunMode()
         if(FW_Common::irPosUpdateTick) {
             FW_Common::irPosUpdateTick = 0;
             FW_Common::GetPosition();
+            #ifdef XSHOOTERGUN_OLED_CUSTOM
+            if(OledCustom::customEnabled)
+                OledCustom::ProcessOffScreen(FW_Common::buttons.offScreen);
+            #endif
         }
         #ifdef USES_DISPLAY
             else {
@@ -713,6 +721,10 @@ void ExecRunMode()
 
                         OF_Serial::serialDisplayChange = false;
                     }
+                    #ifdef XSHOOTERGUN_OLED_CUSTOM
+                    if(OledCustom::customEnabled && FW_Common::OLED.display != nullptr)
+                        OledCustom::RenderIfDue(FW_Common::OLED.display);
+                    #endif
                 #endif // MAMEHOOKER
             }
         #endif // USES_DISPLAY
@@ -739,7 +751,8 @@ void ExecRunMode()
                 if(FW_Common::analogIsValid) AnalogStickPoll();
             #endif // USES_ANALOG
             lastUSBpoll = millis();
-            FW_Common::buttons.SendReports();
+            // === xShooterGun DIY: 刷新当帧所有脏报告(true),防持续变化的鼠标报告饿死键盘/手柄(扳机失效) ===
+            FW_Common::buttons.SendReports(true);
         }
 
         // Run through serial receive buffer once this run, if it has contents.

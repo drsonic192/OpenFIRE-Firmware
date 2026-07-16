@@ -14,6 +14,9 @@
 #include "OpenFIRElights.h"
 #include "boards/OpenFIREshared.h"
 #include "OpenFIREcommon.h"
+#ifdef XSHOOTERGUN_OLED_CUSTOM
+#include "OpenFIREoledcustom.h"
+#endif
 
 #ifdef MAMEHOOKER
 
@@ -110,6 +113,93 @@ static void SerialProcessingLedBatch()
 }
 #endif // XSHOOTERGUN_LED_GROUPS
 // === xShooterGun DIY: LED灯组串口解析辅助 END ===
+
+// === xShooterGun DIY: OLED自定义串口解析 BEGIN ===
+#ifdef XSHOOTERGUN_OLED_CUSTOM
+
+static int OledB64Val(char c)
+{
+    if(c >= 'A' && c <= 'Z') return c - 'A';
+    if(c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if(c >= '0' && c <= '9') return c - '0' + 52;
+    if(c == '+') return 62;
+    if(c == '/') return 63;
+    return -1;
+}
+
+static uint16_t OledDecodeBase64FromSerial(uint16_t expectedLen, uint8_t *outBuf, uint16_t outMax)
+{
+    if(outBuf == nullptr || outMax == 0) return 0;
+    uint16_t outLen = 0;
+    uint8_t quad[4];
+    int q = 0;
+    while(Serial.available() > 0) {
+        int c = Serial.peek();
+        if(c == '\r' || c == '\n') break;
+        Serial.read();
+        if(c == '=') continue;
+        int v = OledB64Val((char)c);
+        if(v < 0) continue;
+        quad[q++] = (uint8_t)v;
+        if(q == 4) {
+            outBuf[outLen++] = (quad[0] << 2) | (quad[1] >> 4);
+            if(outLen < expectedLen && outLen < outMax)
+                outBuf[outLen++] = ((quad[1] & 0xF) << 4) | (quad[2] >> 2);
+            if(outLen < expectedLen && outLen < outMax)
+                outBuf[outLen++] = ((quad[2] & 0x3) << 6) | quad[3];
+            q = 0;
+            if(outLen >= expectedLen || outLen >= outMax) break;
+        }
+    }
+    // 处理末尾不足 4 的残组：base64 末尾 '=' 填充在上面被 continue 跳过，导致最后 2~3 个有效字符
+    // 凑不满 quad 而被丢弃（数据字节数非 3 的倍数时尾部丢 1~2 字节，表现为文字少字、位图缺末行）。
+    // q==2 → 还原 1 字节；q==3 → 还原 2 字节。
+    if(q >= 2 && outLen < expectedLen && outLen < outMax)
+        outBuf[outLen++] = (uint8_t)((quad[0] << 2) | (quad[1] >> 4));
+    if(q == 3 && outLen < expectedLen && outLen < outMax)
+        outBuf[outLen++] = (uint8_t)(((quad[1] & 0xF) << 4) | (quad[2] >> 2));
+    if(outLen > outMax) outLen = outMax;
+    return outLen;
+}
+
+static void SerialProcessingOledBatch()
+{
+    bool any = false;
+    bool stop = false;
+    while(!stop) {
+        int t = Serial.read();
+        if(t < 0 || t == '\r' || t == '\n') break;
+        if(t == '|') continue;
+
+        int idxC = Serial.read();
+        if(idxC < '0' || idxC > '9') break;
+        uint8_t idx = (uint8_t)(idxC - '0');
+
+        switch((char)t) {
+            case 'V': {
+                SerialNomfLedGroup();
+                uint16_t val = SerialReadNum3LedGroup();
+                OledCustom::SetValue(idx, val);
+                any = true;
+                break;
+            }
+            case 'A': {
+                SerialNomfLedGroup();
+                uint16_t on = SerialReadNum3LedGroup();
+                OledCustom::TriggerAnim(idx, on != 0);
+                any = true;
+                break;
+            }
+            default:
+                stop = true;
+                break;
+        }
+    }
+    if(any) OledCustom::MarkDirty();
+}
+
+#endif // XSHOOTERGUN_OLED_CUSTOM
+// === xShooterGun DIY: OLED自定义串口解析 END ===
 
 void OF_Serial::SerialProcessing()
 {
@@ -433,6 +523,45 @@ void OF_Serial::SerialProcessing()
           break;
         #endif // XSHOOTERGUN_LED_GROUPS
         // === xShooterGun DIY: LED灯组命令 END ===
+        // === xShooterGun DIY: OLED自定义命令 BEGIN ===
+        #ifdef XSHOOTERGUN_OLED_CUSTOM
+        case 'O':
+          {
+            char osub = Serial.read();
+            if(osub == 'C') {
+                OledCustom::ClearAll();
+            } else if(osub == 'M') {
+                SerialProcessingOledBatch();
+            } else if(osub == 'E') {
+                char idxChar = Serial.read();
+                if(idxChar >= '0' && idxChar <= '9') {
+                    uint8_t idx = idxChar - '0';
+                    SerialNomfLedGroup(); uint16_t type = SerialReadNum3LedGroup();
+                    SerialNomfLedGroup(); uint16_t ex = SerialReadNum3LedGroup();
+                    SerialNomfLedGroup(); uint16_t ey = SerialReadNum3LedGroup();
+                    SerialNomfLedGroup(); uint16_t ew = SerialReadNum3LedGroup();
+                    SerialNomfLedGroup(); uint16_t eh = SerialReadNum3LedGroup();
+                    SerialNomfLedGroup(); uint16_t slot = SerialReadNum3LedGroup();
+                    SerialNomfLedGroup(); uint16_t param = SerialReadNum3LedGroup();
+                    OledCustom::DefineElement(idx, (uint8_t)type, (uint8_t)ex, (uint8_t)ey, (uint8_t)ew, (uint8_t)eh, (uint8_t)slot, param);
+                }
+            } else if(osub == 'B') {
+                char idxChar = Serial.read();
+                if(idxChar >= '0' && idxChar <= '9') {
+                    uint8_t idx = idxChar - '0';
+                    SerialNomfLedGroup(); SerialReadNum3LedGroup(); // slot 忽略
+                    SerialNomfLedGroup(); uint16_t len = SerialReadNum3LedGroup();
+                    SerialNomfLedGroup();
+                    if(len > OledCustom::OLED_BITMAP_MAX) len = OledCustom::OLED_BITMAP_MAX;
+                    static uint8_t uploadBuf[OledCustom::OLED_BITMAP_MAX];
+                    uint16_t got = OledDecodeBase64FromSerial(len, uploadBuf, OledCustom::OLED_BITMAP_MAX);
+                    OledCustom::UploadBitmap(idx, got, uploadBuf);
+                }
+            }
+          }
+          break;
+        #endif // XSHOOTERGUN_OLED_CUSTOM
+        // === xShooterGun DIY: OLED自定义命令 END ===
         // End Signal
         // Check to make sure that 'E' is not actually a glitched command bit
         // by ensuring that there's no adjacent bit.
@@ -1143,6 +1272,55 @@ void OF_Serial::SerialProcessingDocked()
         break;
     }
     // === xShooterGun DIY: OLED 运行时状态查询 END ===
+
+    // === xShooterGun DIY: 固件构建标识查询 BEGIN ===
+    // 上位机发送 0xD1 查询固件构建标识（XSHOOTERGUN_FW_BUILD）；回包为 ASCII 文本 + serialTerminator。
+    // 用于确认设备上运行的固件是否为最新烧录版本。旧固件不识别 → 超时按"未知"处理（向后兼容）。
+    case 0xD1: // SGetFwBuild
+    {
+        #ifdef XSHOOTERGUN_FW_BUILD
+            const char *fwBuild = XSHOOTERGUN_FW_BUILD;
+            Serial.write((const uint8_t *)fwBuild, strlen(fwBuild));
+        #else
+            const char fwUnknown[] = "unknown";
+            Serial.write((const uint8_t *)fwUnknown, sizeof(fwUnknown) - 1);
+        #endif
+        Serial.write(OF_Const::serialTerminator);
+        Serial.flush();
+        break;
+    }
+    // === xShooterGun DIY: 固件构建标识查询 END ===
+
+    // === xShooterGun DIY: OLED 自定义元素表 Dump BEGIN ===
+    // 上位机发送 0xD2 读取固件当前已存的自定义元素表（OE/OB 解析后的实际内容），用于
+    // 与下发内容逐项对比、定位"元素丢失/索引错位/数值不更新"等问题。回包为多行 ASCII：
+    //   第一行 "EN<customEnabled>\n"
+    //   每个 defined 元素一行 "idx,type,x,y,w,h,slot,param,value,bitmapLen\n"
+    // 以 serialTerminator 结束。旧固件不识别 → 超时按"未知"处理（向后兼容）。
+    case 0xD2: // SGetOledDump
+    {
+        char line[56];
+        #ifdef XSHOOTERGUN_OLED_CUSTOM
+            int n = snprintf(line, sizeof(line), "EN%d\n", OledCustom::customEnabled ? 1 : 0);
+            if(n > 0) Serial.write((const uint8_t *)line, (size_t)n);
+            for(uint8_t i = 0; i < OledCustom::OLED_ELEM_MAX; ++i) {
+                OledCustom::Element &e = OledCustom::elements[i];
+                if(!e.defined) continue;
+                n = snprintf(line, sizeof(line), "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+                    (unsigned)i, (unsigned)e.type, (unsigned)e.x, (unsigned)e.y,
+                    (unsigned)e.w, (unsigned)e.h, (unsigned)e.slot, (unsigned)e.param,
+                    (unsigned)e.value, (unsigned)e.bitmapLen);
+                if(n > 0) Serial.write((const uint8_t *)line, (size_t)n);
+            }
+        #else
+            const char dis[] = "EN0\n";
+            Serial.write((const uint8_t *)dis, sizeof(dis) - 1);
+        #endif
+        Serial.write(OF_Const::serialTerminator);
+        Serial.flush();
+        break;
+    }
+    // === xShooterGun DIY: OLED 自定义元素表 Dump END ===
 
     //// State changes/direct control methods
     //

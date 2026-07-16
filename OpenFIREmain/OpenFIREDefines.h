@@ -92,6 +92,11 @@
     #define LED_ENABLE
     // xShooterGun DIY: 逻辑灯组（按区间染色/进度/闪烁/呼吸），默认启用；注释掉可恢复上游整条 RGB 行为。
     #define XSHOOTERGUN_LED_GROUPS
+    // xShooterGun DIY: 自定义 OLED 布局（架构 D：通用图元引擎 + OC/OE/OB/OM 协议）
+    #define XSHOOTERGUN_OLED_CUSTOM
+    // xShooterGun DIY: 固件构建标识（每次改动固件请递增）；上位机可通过 docked 命令 0xD2 读取，
+    // 用于确认设备上跑的是否为最新烧录的固件（排查"以为刷了其实没刷"）。
+    #define XSHOOTERGUN_FW_BUILD "20260626-1"
     // xShooterGun DIY【验证开关】排查"连发后期光标偶尔定住"：取消下一行注释并重新烧录后，
     // 游戏中灯组只更新缓冲、不再刷新灯带(externPixel->show())，用于确认卡顿是否由灯带刷新引起。
     // 验证完毕请重新注释回去（否则灯带不亮）。
